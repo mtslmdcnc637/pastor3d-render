@@ -1,0 +1,93 @@
+name: Render Blender em paralelo
+on:
+  workflow_dispatch:
+    inputs:
+      start_frame: {description: "Quadro inicial", default: "1"}
+      end_frame: {description: "Quadro final", default: "672"}
+      chunk: {description: "Quadros por maquina", default: "34"}
+      engine: {description: "Motor: cycles ou eevee", default: "cycles"}
+      samples: {description: "Amostras Cycles", default: "96"}
+      release_tag: {description: "Tag do release com a cena", default: "cena-v1"}
+permissions:
+  contents: read
+jobs:
+  preparar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matriz: ${{ steps.faixas.outputs.matriz }}
+    steps:
+      - id: faixas
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          ini, fim, passo = int("${{ inputs.start_frame }}"), int("${{ inputs.end_frame }}"), int("${{ inputs.chunk }}")
+          faixas = [{"inicio": i, "fim": min(i + passo - 1, fim)} for i in range(ini, fim + 1, passo)]
+          print("matriz=" + json.dumps(faixas))
+          PY
+  renderizar:
+    needs: preparar
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        faixa: ${{ fromJSON(needs.preparar.outputs.matriz) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Blender 4.5.5
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-4.5.5-linux-x64
+          key: blender-4.5.5-linux-x64
+      - name: Instalar Blender 4.5.5 e ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libegl1 libxext6 > /dev/null
+          if [ ! -x ~/blender-4.5.5-linux-x64/blender ]; then
+            curl -fsSL https://download.blender.org/release/Blender4.5/blender-4.5.5-linux-x64.tar.xz | tar xJ -C ~
+          fi
+          ~/blender-4.5.5-linux-x64/blender --version | head -1
+      - name: Baixar cena do release publico
+        run: |
+          curl -fL "https://github.com/$GITHUB_REPOSITORY/releases/download/${{ inputs.release_tag }}/cena.blend" -o cena.blend
+          ls -lh cena.blend
+      - name: Renderizar faixa
+        run: |
+          ~/blender-4.5.5-linux-x64/blender -b cena.blend -P scripts/render.py -- ${{ matrix.faixa.inicio }} ${{ matrix.faixa.fim }} ${{ inputs.engine }} ${{ inputs.samples }} 2>&1 | tee render.log
+          grep RENDER_TOTAL render.log
+          ls frames | head
+      - name: Codificar faixa em video
+        run: |
+          ffmpeg -v error -y -framerate 24 -start_number ${{ matrix.faixa.inicio }} -i frames/frame_%04d.png -c:v libx264 -crf 6 -preset fast -pix_fmt yuv420p faixa-${{ matrix.faixa.inicio }}-${{ matrix.faixa.fim }}.mp4
+          cp "$(ls frames/*.png | head -1)" previa-${{ matrix.faixa.inicio }}.png
+          ls -lh faixa-*.mp4 previa-*.png tempo.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: faixa-${{ matrix.faixa.inicio }}-${{ matrix.faixa.fim }}
+          path: |
+            faixa-*.mp4
+            previa-*.png
+            tempo.txt
+          retention-days: 7
+  juntar:
+    needs: renderizar
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: todos}
+      - name: Juntar faixas
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          find todos -name 'faixa-*.mp4' | sort -t- -k2 -n > lista.txt
+          cat lista.txt
+          sed "s/.*/file '&'/" lista.txt > concat.txt
+          if [ "$(wc -l < lista.txt)" -eq 1 ]; then cp "$(cat lista.txt)" video-final.mp4; else ffmpeg -v error -y -f concat -safe 0 -i concat.txt -c:v libx264 -crf 16 -preset fast -pix_fmt yuv420p video-final.mp4; fi
+          ls -lh video-final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-final
+          path: video-final.mp4
+          retention-days: 7
