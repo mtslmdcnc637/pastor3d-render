@@ -6,7 +6,7 @@ on:
       end_frame: {description: "Quadro final", default: "672"}
       chunk: {description: "Quadros por maquina", default: "34"}
       engine: {description: "Motor: cycles ou eevee", default: "cycles"}
-      samples: {description: "Amostras Cycles", default: "96"}
+      samples: {description: "Amostras Cycles", default: "64"}
       release_tag: {description: "Tag do release com a cena", default: "cena-v1"}
 permissions:
   contents: read
